@@ -20,6 +20,9 @@ k = cfg.get("knobs", {})
 harts = int(k.get("harts", 2))
 locks = int(k.get("locks", 32))
 spin = bool(k.get("spinlock", True))
+fifo = bool(k.get("fifo", False))
+ecc  = bool(k.get("ecc", False))
+cap_val = ((1 if ecc else 0) << 18) | ((1 if fifo else 0) << 17) | ((1 if spin else 0) << 16) | ((locks & 0xFF) << 8) | (harts & 0xFF)
 
 NL = chr(10)
 want2 = 1 if spin else 0
@@ -109,24 +112,38 @@ import Mbox::*;
 // 这一点：harts={harts} locks={locks} spinlock={spin}
 
 Bit#(12) rDOOR0 = 12'h000;
+Bit#(12) rARCH  = 12'h0F4;
+Bit#(12) rCAP   = 12'h0F8;
+Bit#(12) rVER   = 12'h0FC;
 Bit#(12) rDSTAT = 12'h100;
+Bit#(12) rIEN   = 12'h104;
+Bit#(12) rISET  = 12'h108;
 Bit#(12) rLOCK0 = 12'h200;
 Bit#(12) rLOCK1 = 12'h204;
+Bit#(12) rMTX   = 12'h400;
+Bit#(12) rMRX   = 12'h404;
+Bit#(12) rMSTS  = 12'h408;
+Bit#(12) rESTS  = 12'h410;
+Bit#(12) rEINJ  = 12'h414;
+Bit#(12) rEW    = 12'h418;
+Bit#(12) rER    = 12'h41C;
 
 typedef enum {{ Ring, Pend, ClearD, Zero, ZeroChk,
                Door1, Door1Chk, Door1Clr, Door1End,
-               Lock1, Lock2, Other, Release, Relock, Done }}
+               Lock1, Lock2, Other, Release, Relock,
+               Extra, ExtraChk0, ExtraChk1, Done }}
   Phase deriving (Bits, Eq);
 
 (* synthesize *)
 module mkMbox{label}Tb(Empty);
-  MboxIfc#(12, 32, {harts}, {locks}) m <- mkMbox(MboxCfg {{ spinlock: {str(spin).title()} }});
+  MboxIfc#(12, 32, {harts}, {locks}) m <- mkMbox(MboxCfg {{ spinlock: {str(spin).title()}, fifo: {str(fifo).title()}, ecc: {str(ecc).title()} }});
 
   Reg#(Phase)    ph  <- mkReg(Ring);
   Reg#(Bit#(32)) cyc <- mkReg(0);
   Reg#(Bool)     bad <- mkReg(False);
   Reg#(Bit#(8))  n   <- mkReg(0);   // 这几段自己的步数，别跟别处抢
   Reg#(Bool)     sawIrq <- mkReg(False);
+  Reg#(Bit#(5))  ex  <- mkReg(0);
 
   rule watch;
     if (m.irqs != 0) sawIrq <= True;
@@ -224,7 +241,80 @@ module mkMbox{label}Tb(Empty);
       wrong = True;
     end
     if (wrong) bad <= True;
-    ph <= Done;
+    ph <= Extra;
+  endrule
+
+  rule extra (ph == Extra);
+    Maybe#(RegReq#(12, 32)) req = tagged Invalid;
+    case (ex)
+      0: req = tagged Valid RegReq {{ addr: rARCH, write: False, wdata: 0, wstrb: 4'hF }};
+      1: req = tagged Valid RegReq {{ addr: rCAP,  write: False, wdata: 0, wstrb: 4'hF }};
+      2: req = tagged Valid RegReq {{ addr: rVER,  write: False, wdata: 0, wstrb: 4'hF }};
+      3: req = tagged Valid RegReq {{ addr: rIEN,  write: True,  wdata: 32'h0, wstrb: 4'hF }};
+      4: req = tagged Valid RegReq {{ addr: rISET, write: True,  wdata: 32'h1, wstrb: 4'hF }};
+      5: req = tagged Valid RegReq {{ addr: rIEN,  write: True,  wdata: 32'hFF, wstrb: 4'hF }};
+      6: req = tagged Valid RegReq {{ addr: rDSTAT, write: True, wdata: 32'h1, wstrb: 4'hF }};
+      7: req = tagged Valid RegReq {{ addr: rMTX,  write: True,  wdata: 32'hCAFE_0001, wstrb: 4'hF }};
+      8: req = tagged Valid RegReq {{ addr: rMTX,  write: True,  wdata: 32'hCAFE_0002, wstrb: 4'hF }};
+      10: req = tagged Valid RegReq {{ addr: rMSTS, write: False, wdata: 0, wstrb: 4'hF }};
+      11: req = tagged Valid RegReq {{ addr: rMRX, write: False, wdata: 0, wstrb: 4'hF }};
+      13: req = tagged Valid RegReq {{ addr: rMRX, write: False, wdata: 0, wstrb: 4'hF }};
+      14: req = tagged Valid RegReq {{ addr: rEINJ, write: True, wdata: 32'h1, wstrb: 4'hF }};
+      15: req = tagged Valid RegReq {{ addr: rEW,   write: True, wdata: 32'hDEAD_BEEF, wstrb: 4'hF }};
+      17: req = tagged Valid RegReq {{ addr: rER,   write: False, wdata: 0, wstrb: 4'hF }};
+      18: req = tagged Valid RegReq {{ addr: rESTS, write: False, wdata: 0, wstrb: 4'hF }};
+      19: req = tagged Valid RegReq {{ addr: rESTS, write: True, wdata: 32'h3, wstrb: 4'hF }};
+      20: req = tagged Valid RegReq {{ addr: rEINJ, write: True, wdata: 32'h2, wstrb: 4'hF }};
+      21: req = tagged Valid RegReq {{ addr: rEW,   write: True, wdata: 32'h1234_5678, wstrb: 4'hF }};
+      23: req = tagged Valid RegReq {{ addr: rER,   write: False, wdata: 0, wstrb: 4'hF }};
+      24: req = tagged Valid RegReq {{ addr: rESTS, write: False, wdata: 0, wstrb: 4'hF }};
+      25: { 'req = tagged Valid RegReq { addr: rESTS, write: True, wdata: 32\'h3, wstrb: 4\'hF };' if ecc else 'noAction;' }
+    endcase
+    Bit#(32) rd = 0;
+    if (req matches tagged Valid .q) begin
+      let x <- m.regs.access(q);
+      rd = x.rdata;
+    end
+    Bool setBad = False;
+    case (ex)
+      0: begin if (rd != 32'h0600_0016) begin $display("FAIL arch_id=%08h", rd); setBad = True; end ex <= 1; end
+      1: begin if (rd != 32'h{cap_val:08X}) begin $display("FAIL cap=%08h want %08h", rd, 32'h{cap_val:08X}); setBad = True; end ex <= 2; end
+      2: begin if (rd != 32'h0001_0000) begin $display("FAIL ver=%08h", rd); setBad = True; end ex <= 3; end
+      3: ex <= 4;
+      4: begin ex <= 5; ph <= ExtraChk0; end
+      5: begin ex <= 6; ph <= ExtraChk1; end
+      6: ex <= {7 if fifo else (14 if ecc else 25)};
+      7: ex <= 8;
+      8: ex <= 9;
+      9: ex <= 10;
+      10: begin if (rd[5:0] != 6'b0010_00) begin $display("FAIL msg_sts=%08h", rd); setBad = True; end ex <= 11; end
+      11: begin if (rd != 32'hCAFE_0001) begin $display("FAIL msg_rx1=%08h", rd); setBad = True; end ex <= 12; end
+      12: ex <= 13;
+      13: begin if (rd != 32'hCAFE_0002) begin $display("FAIL msg_rx2=%08h", rd); setBad = True; end ex <= {14 if ecc else 25}; end
+      14: ex <= 15;
+      15: ex <= 16;
+      16: ex <= 17;
+      17: begin if (rd != 32'hDEAD_BEEF) begin $display("FAIL ecc_sbe_fix=%08h", rd); setBad = True; end ex <= 18; end
+      18: begin if (rd[1:0] != 2'b01) begin $display("FAIL ecc_sts_sbe=%08h", rd); setBad = True; end ex <= 19; end
+      19: ex <= 20;
+      20: ex <= 21;
+      21: ex <= 22;
+      22: ex <= 23;
+      23: ex <= 24;
+      24: begin if (rd[1:0] != 2'b10) begin $display("FAIL ecc_sts_dbe=%08h", rd); setBad = True; end ex <= 25; end
+      25: ph <= Done;
+    endcase
+    if (setBad) bad <= True;
+  endrule
+
+  rule extraChk0 (ph == ExtraChk0);
+    if (m.irqs != 0) begin $display("FAIL irq_en mask"); bad <= True; end
+    ph <= Extra;
+  endrule
+
+  rule extraChk1 (ph == ExtraChk1);
+    if (m.irqs[0] != 1) begin $display("FAIL irq_set"); bad <= True; end
+    ph <= Extra;
   endrule
 
   rule fin (ph == Done);

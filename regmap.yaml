@@ -9,15 +9,78 @@ regs:
     desc: ring a doorbell, one per hart
     array: { count: harts, stride: 4 }
     fields: [ { name: val, bits: "0:0", sw: w, hw: rw, reset: 0 } ]
+  - name: arch_id
+    offset: 0x0F4
+    desc: architecture identifier
+    fields: [ { name: val, width: 32, sw: r, hw: w, volatile: true } ]
+  - name: cap
+    offset: 0x0F8
+    desc: hardware capability mask
+    fields: [ { name: val, width: 32, sw: r, hw: w, volatile: true } ]
+  - name: version
+    offset: 0x0FC
+    desc: IP version
+    fields: [ { name: val, width: 32, sw: r, hw: w, volatile: true } ]
   - name: dstat
     offset: 0x100
     desc: doorbell pending, write one to clear
     fields:
       - { name: val, width: 8, sw: rw, onwrite: woclr, hw: r, hwset: true, stickybit: true, reset: 0 }
+  - name: irq_en
+    offset: 0x104
+    desc: doorbell interrupt enable mask
+    fields:
+      - { name: val, width: 8, sw: rw, hw: r, reset: 0xFF }
+  - name: irq_set
+    offset: 0x108
+    desc: write one to set doorbell pending bits
+    fields:
+      - { name: val, width: 8, sw: w, hw: na, swmod: true, wrdata: true, reset: 0 }
   - name: lock
     offset: 0x200
     desc: hardware spinlock, read acquires
     feature: spinlock
     array: { count: locks, stride: 4 }
-    # 硬件不看锁的状态：取锁与放锁全在寄存器组里完成，读即取、写即放。
     fields: [ { name: val, bits: "0:0", sw: rw, hw: na, onread: rset, reset: 0 } ]
+  - name: msg_tx
+    offset: 0x400
+    desc: push message word to FIFO
+    feature: fifo
+    fields: [ { name: val, width: 32, sw: w, hw: na, swmod: true, wrdata: true, reset: 0 } ]
+  - name: msg_rx
+    offset: 0x404
+    desc: pop message word from FIFO
+    feature: fifo
+    fields: [ { name: val, width: 32, sw: r, hw: w, volatile: true, swacc: true } ]
+  - name: msg_sts
+    offset: 0x408
+    desc: message FIFO status
+    feature: fifo
+    fields:
+      - { name: empty, bits: "0:0", sw: r, hw: w, volatile: true }
+      - { name: full, bits: "1:1", sw: r, hw: w, volatile: true }
+      - { name: count, bits: "5:2", sw: r, hw: w, volatile: true }
+  - name: ecc_sts
+    offset: 0x410
+    desc: ECC error status, write one to clear
+    feature: ecc
+    fields:
+      - { name: sbe, bits: "0:0", sw: rw, onwrite: woclr, hw: r, hwset: true, stickybit: true, reset: 0 }
+      - { name: dbe, bits: "1:1", sw: rw, onwrite: woclr, hw: r, hwset: true, stickybit: true, reset: 0 }
+  - name: ecc_inj
+    offset: 0x414
+    desc: ECC error injection mask (bit 0 single-bit, bit 1 double-bit)
+    feature: ecc
+    fields:
+      - { name: sbe, bits: "0:0", sw: rw, hw: r, reset: 0 }
+      - { name: dbe, bits: "1:1", sw: rw, hw: r, reset: 0 }
+  - name: ecc_wdata
+    offset: 0x418
+    desc: write 32-bit word into Hsiao ECC-protected register
+    feature: ecc
+    fields: [ { name: val, width: 32, sw: w, hw: na, swmod: true, wrdata: true, reset: 0 } ]
+  - name: ecc_rdata
+    offset: 0x41C
+    desc: read Hsiao ECC-decoded word and update ECC status
+    feature: ecc
+    fields: [ { name: val, width: 32, sw: r, hw: w, volatile: true, swacc: true } ]
